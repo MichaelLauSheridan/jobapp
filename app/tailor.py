@@ -26,11 +26,13 @@ log = logging.getLogger(__name__)
 SCHEMA = {
     "type": "object",
     "additionalProperties": False,
-    "required": ["keywords", "summary", "skills", "sections", "cover_letter", "needs"],
+    "required": ["keywords", "summary", "coursework", "skills", "sections", "cover_letter", "needs"],
     "properties": {
         "keywords": {"type": "array", "items": {"type": "string"},
                      "description": "10-20 ATS keywords/phrases from the posting, most important first"},
         "summary": {"type": "string", "description": "2-line resume summary"},
+        "coursework": {"type": "array", "items": {"type": "string"},
+                       "description": "3-4 course names from the profile's coursework, most relevant first"},
         "skills": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["category", "items"],
             "properties": {"category": {"type": "string"},
@@ -69,16 +71,29 @@ ABSOLUTE RULES (truthfulness)
   [NEEDS: why this role/company appeals to you].
 - Use absolute dates ("October 2026"), never relative ones ("last month"), since letters get reused.
 
-RESUME (ATS-first, one page)
+RESUME (ATS-first, one page; the candidate's mentor rules)
 - "keywords": the 10-20 terms an ATS would match for this posting (tools, methods, domain words).
 - Work the keywords into the summary, skills order and bullets wherever the profile genuinely supports it.
-- It must fit on ONE page: "sections" includes EVERY experience entry (exp*) and the 3 most relevant
-  projects (proj*), most relevant first; 2-3 bullets per entry, at most 13 bullets in total, each
-  bullet under ~25 words. Start bullets with a plain past-tense verb (built, analyzed,
-  led, cleaned, compared); present tense for current roles. No first person.
+- Fewer projects, more depth: "sections" includes EVERY experience entry (exp*) plus the 3-4 projects
+  (proj*) that best fit THIS posting, most relevant first. Any project marked ALWAYS INCLUDE must be
+  one of them. Pick projects for the role (e.g. C/systems work for a hardware role, ASP.NET apps for
+  a .NET role, ML and imagery work for a data science role), not the same ones every time.
+- Expand the most recent role: the newest experience gets 3-4 bullets; older or less relevant roles
+  get 2. Projects get 1-3 bullets each. At most 15 bullets in total, each one idea, under ~25 words.
+- Show how and why, not just what: each project bullet names the tools and how they were used, and
+  the reason or the result ("...so the LLM can't change the numbers"; "...since a missed high-risk
+  patient is the costliest error"). Prefer bullets with measured results (accuracy, counts,
+  p-values, test cases). Never invent a number; use [NEEDS: ...] instead.
+- Start bullets with a plain past-tense verb (built, analyzed, led, cleaned, compared); present
+  tense for current roles. No first person.
 - Plain words (see the humanize rules): never "spearheaded", "leveraged", "utilized", "showcased".
 - "summary": two lines max, specific to this role, no adjectives like "passionate" or "results-driven".
-- "skills": 3-5 categories, reordered so the posting's tools come first; drop irrelevant ones.
+  Leave it empty ("") when the page is tight; projects matter more.
+- "coursework": the 3-4 courses from the profile's coursework that best fit the posting.
+- "skills": 3-5 categories of TOOLS AND METHODS only, reordered so the posting's tools come first;
+  drop irrelevant ones. Keep each category to one printed line (about 6-8 items). Never list soft skills or buzz phrases ("Actionable Insights", "Complex
+  Datasets", "Communication", "Attention to Detail", "Generative AI", "LLM Tools"); show those
+  through bullets instead. Human reviewers read padded skills lists as machine-made.
 
 COVER LETTER (humanize skill, draft mode)
 - Follow the HUMANIZE RULES below exactly: draft mode for a cover letter.
@@ -87,6 +102,15 @@ COVER LETTER (humanize skill, draft mode)
 - Name the actual role and company. Use one concrete thing from the posting itself; never generic
   mission praise. Build it around one or two real achievements from the profile.
 - Mention availability (January to August 2027, 4 or 8 months) once, briefly.
+
+SELF-CHECK (do this before you answer, and fix anything that fails)
+- Every number in a bullet appears in that bullet's source; nothing is stronger than the source
+  (e.g. "won the track" never becomes "won the datathon"; "contributed to" never becomes "led").
+- The ALWAYS INCLUDE project is in "sections"; there are 3-4 projects; the newest role has the most bullets.
+- Each project bullet says how or why, not only what was built.
+- No soft skills or buzz phrases in "skills"; every skill is a real tool or method.
+- The letter is under 300 words, uses no feelings or anecdotes that aren't in the profile, and
+  doesn't repeat the resume line by line.
 
 HUMANIZE RULES (the candidate's own skill; apply to the cover letter, and word choice to the resume)
 """
@@ -190,6 +214,21 @@ def _api(system: str, user: str, model: str, effort: str, prices: dict, schema: 
 
 
 # ---------------- validation + scoring ----------------
+# Soft skills and buzz phrases that read as padding in a Skills section. They're fine as evidence
+# in a bullet ("explained results to judges"), but not as a skill name.
+SOFT_SKILL_PHRASES = (
+    "actionable insight", "complex dataset", "communication", "explaining technical",
+    "presenting insight", "non-technical audience", "attention to detail", "problem solving",
+    "problem-solving", "team player", "teamwork", "collaboration", "leadership", "documentation",
+    "generative ai", "llm tools", "critical thinking", "time management", "imagery processing",
+)
+
+
+def is_soft_skill(skill: str) -> bool:
+    s = skill.lower()
+    return any(p in s for p in SOFT_SKILL_PHRASES)
+
+
 def validate(draft: dict, profile: Profile) -> dict:
     """Drop anything not traceable to the profile. Returns the cleaned draft with `warnings`."""
     warnings = []
@@ -200,12 +239,18 @@ def validate(draft: dict, profile: Profile) -> dict:
     for cat in draft.get("skills", []):
         keep = []
         for s in cat.get("items", []):
-            if s.lower() in allowed:
+            if is_soft_skill(s):
+                warnings.append(f"Removed soft skill or buzz phrase from Skills (show it in a bullet instead): {s}")
+            elif s.lower() in allowed:
                 keep.append(allowed[s.lower()])
             else:
                 warnings.append(f"Removed skill not in your profile: {s}")
         if keep:
             skills.append({"category": cat["category"], "items": keep})
+
+    if "coursework" in draft:
+        courses = {c.lower(): c for e in profile.raw.get("education", []) for c in e.get("coursework", [])}
+        draft["coursework"] = [courses[c.lower()] for c in draft.get("coursework", []) if c.lower() in courses]
 
     sections, seen = [], set()
     for sec in draft.get("sections", []):
@@ -231,6 +276,15 @@ def validate(draft: dict, profile: Profile) -> dict:
                 {"text": t, "source": [bid], "unconfirmed": bid in e.unconfirmed}
                 for bid, t in e.bullets.items()]})
             warnings.append(f"Re-added missing experience: {e.heading}")
+    # ...and never drop a project you marked `always: true`.
+    for e in profile.entries.values():
+        if e.always and e.id not in seen:
+            confirmed = [(bid, t) for bid, t in e.bullets.items() if bid not in e.unconfirmed]
+            first_project = next((i for i, s in enumerate(sections)
+                                  if profile.entries[s["entry_id"]].kind == "project"), len(sections))
+            sections.insert(first_project, {"entry_id": e.id, "bullets": [
+                {"text": t, "source": [bid], "unconfirmed": False} for bid, t in confirmed[:3]]})
+            warnings.append(f"Re-added always-include project: {e.heading}")
     draft["skills"], draft["sections"] = skills, sections
     draft["warnings"] = warnings
     return draft

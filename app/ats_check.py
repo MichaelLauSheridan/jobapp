@@ -14,6 +14,17 @@ def extract_text(pdf_path: str) -> tuple[str, int]:
     return "\n".join((p.extract_text() or "") for p in r.pages), len(r.pages)
 
 
+def short_lines(text: str, contact: dict) -> list[str]:
+    """Wrapped lines with only one or two words, ignoring headings (all caps) and the name/title."""
+    skip = {(contact.get("name") or "").lower(), (contact.get("title") or "").lower()}
+    found = []
+    for line in text.splitlines():
+        s = line.strip().lstrip("•●▪*- ").strip()
+        if s and len(s.split()) <= 2 and s != s.upper() and s.lower() not in skip:
+            found.append(s)
+    return found
+
+
 def check(pdf_path: str, contact: dict, keywords: list[str]) -> dict:
     """Returns {"ok": bool, "checks": [(label, passed, detail)], "keyword_coverage": int}."""
     if not pdf_path or not Path(pdf_path).exists():
@@ -43,6 +54,9 @@ def check(pdf_path: str, contact: dict, keywords: list[str]) -> dict:
     add("Standard section headings", not missing, "missing: " + ", ".join(missing) if missing else "")
     in_order = [p for _, p in found] == sorted(p for _, p in found)
     add("Sections read in the right order", in_order)
+    # A line holding just one or two words wastes a line and looks unpolished ("...and Codex").
+    short = short_lines(text, contact)
+    add("No lines with only one or two words", not short, "; ".join(short[:4]))
     # Characters ATSs often mangle.
     odd = sorted(set(re.findall(r"[ﬀ-ﬆ�□]", text)))
     add("No garbled characters", not odd, " ".join(odd))

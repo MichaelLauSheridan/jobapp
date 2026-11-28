@@ -28,6 +28,8 @@ class Entry:
     dates: str
     stack: list[str]
     link: str = ""     # project repo / demo URL shown under the heading
+    subtitle: str = ""  # italic line under an experience title, e.g. a promotion history
+    always: bool = False  # project that goes on every resume (e.g. your best project)
     bullets: dict[str, str] = field(default_factory=dict)       # "exp0.b1" -> text
     unconfirmed: set[str] = field(default_factory=set)          # bullet ids with confirm: true
 
@@ -58,6 +60,8 @@ class Profile:
                        f"Coursework: {', '.join(e.get('coursework', []))}")
         for aw in r.get("awards", []):
             out.append(f"AWARD: {aw['name']} ({aw.get('date', '')}). {aw.get('detail', '')}")
+        for act in r.get("activities", []):
+            out.append(f"ACTIVITY: {act['name']}. {act.get('detail', '')}".rstrip(". ") + ".")
         mot = [m for m in (r.get("motivation") or []) if m]
         out.append("MOTIVATION (the candidate's own words; the only allowed source for why they want a role): "
                    + (" | ".join(mot) if mot else "none given"))
@@ -69,7 +73,10 @@ class Profile:
             out.append(f"  {cat}: {', '.join(items)}")
         for e in self.entries.values():
             out.append(f"\n[{e.id}] {e.kind.upper()}: {e.heading} | {e.dates}"
-                       + (f" | stack: {', '.join(e.stack)}" if e.stack else ""))
+                       + (f" | stack: {', '.join(e.stack)}" if e.stack else "")
+                       + (" | ALWAYS INCLUDE" if e.always else ""))
+            if e.subtitle:
+                out.append(f"  subtitle (shown under the title): {e.subtitle}")
             ctx = next((x.get("context") for x in r.get(e.kind if e.kind == "experience" else "projects", [])
                         if _heading(x, e.kind) == e.heading and x.get("context")), None)
             if ctx:
@@ -96,7 +103,8 @@ def load_profile() -> Profile:
             dates = (f"{x.get('start', '')} – {x.get('end', '')}".strip(" –") if kind == "experience"
                      else str(x.get("date", "")))
             e = Entry(id=eid, kind=kind, heading=_heading(x, kind), dates=dates, stack=x.get("stack", []),
-                      link=x.get("link", ""))
+                      link=x.get("link", ""), subtitle=x.get("subtitle", ""),
+                      always=bool(x.get("always")) and kind == "project")
             for j, b in enumerate(x.get("bullets", [])):
                 bid = f"{eid}.b{j}"
                 e.bullets[bid] = b["text"] if isinstance(b, dict) else str(b)

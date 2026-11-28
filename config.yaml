@@ -46,7 +46,7 @@ tailor:
   # api        = use ANTHROPIC_API_KEY from .env (pay per token)
   backend: claude_cli
   model: claude-opus-5-5     # best writing. claude-sonnet-5-5 is about half the cost / plan usage
-  effort: medium             # low | medium | high
+  effort: high               # low | medium | high. High follows the self-check and mentor rules more reliably
   timeout_seconds: 600
   export_pdf: true           # needs Microsoft Word installed (it is on this PC)
   prices:                    # USD per 1M tokens, for the cost estimate shown on each draft (API backend)

@@ -107,8 +107,12 @@ def add_keyword(did: int, keyword: str, where: str = "") -> str:
     """'I have this': add a posting keyword to this resume's skills (and to your profile first if
     it isn't there yet, noting where you used it). Returns a message for the page."""
     from .profile import add_skill
+    from .tailor import is_soft_skill
 
     keyword = keyword.strip()
+    if is_soft_skill(keyword):
+        raise ValueError(f"\"{keyword}\" is a soft skill or buzz phrase, so it reads as padding in a Skills "
+                         "list. Show it in a bullet instead (e.g. what you explained, to whom).")
     profile = load_profile()
     added_to_profile = False
     if keyword.lower() not in profile.all_skills:
@@ -162,6 +166,72 @@ def located_needs(draft: dict, entries: dict) -> list[dict]:
     return found
 
 
+def _drop_weakest(bullets: list[dict]) -> None:
+    """Remove the bullet with the fewest numbers (results matter most); on a tie, the last one."""
+    counts = [len(re.findall(r"\d[\d,.%]*", b.get("text", ""))) for b in bullets]
+    weakest = max(i for i, n in enumerate(counts) if n == min(counts))
+    bullets.pop(weakest)
+
+
+def trim_once(draft: dict, profile) -> str | None:
+    """Cut the least important thing from a resume that runs over one page. Returns what was cut,
+    or None when there's nothing sensible left to cut. The best (first) project and the
+    always-include project keep at least 2 bullets; weaker content goes first:
+    summary, extra coursework, a fourth project, long skills lines, bullets on lower-ranked projects,
+    then extra bullets on roles and top projects."""
+    if draft.get("summary"):
+        draft["summary"] = ""
+        return "Removed the summary"
+    if len(draft.get("coursework") or []) > 3:
+        dropped = draft["coursework"].pop()
+        return f"Removed coursework: {dropped}"
+    entries = profile.entries
+    projects = [s for s in draft.get("sections", []) if entries[s["entry_id"]].kind == "project"]
+    optional = [s for s in projects if not entries[s["entry_id"]].always]
+    if len(projects) > 3 and optional:                   # projects are ranked, so drop the last optional one
+        draft["sections"].remove(optional[-1])
+        return f"Removed project: {entries[optional[-1]['entry_id']].heading}"
+    longest = max(draft.get("skills") or [{"items": []}], key=lambda c: len(c["items"]))
+    if len(longest["items"]) > 8:                        # a skills line that wraps onto a second line
+        dropped = longest["items"].pop()
+        return f"Removed skill from {longest.get('category', 'Skills')}: {dropped}"
+    top = projects[0]["entry_id"] if projects else None
+    for sec in reversed(projects):                       # lower-ranked projects down to 1 bullet
+        e = entries[sec["entry_id"]]
+        if not e.always and e.id != top and len(sec["bullets"]) > 1:
+            _drop_weakest(sec["bullets"])
+            return f"Removed a bullet from {e.heading}"
+    jobs = [s for s in draft.get("sections", []) if entries[s["entry_id"]].kind == "experience"]
+    newest = jobs[0]["entry_id"] if jobs else None       # the most recent role keeps at least 3 bullets
+    for sec in reversed(draft.get("sections", [])):      # then roles and top projects down to 2
+        floor = 3 if sec["entry_id"] == newest else 2
+        if len(sec["bullets"]) > floor:
+            _drop_weakest(sec["bullets"])
+            return f"Removed a bullet from {entries[sec['entry_id']].heading}"
+    return None
+
+
+def _fit_to_one_page(job: dict, draft: dict, profile, out: dict, export_pdf: bool) -> tuple[dict, list[str]]:
+    """Re-export with the lowest-priority content trimmed until the resume PDF is one page
+    (at most 10 rounds). Needs PDF export; returns the final files and what was cut."""
+    from . import ats_check
+
+    cuts = []
+    for _ in range(10):
+        pdf = next((f for f in out["files"] if f.endswith("Resume.pdf")), None)
+        if not (export_pdf and pdf):
+            break
+        _, pages = ats_check.extract_text(pdf)
+        if pages <= 1:
+            break
+        cut = trim_once(draft, profile)
+        if not cut:
+            break
+        cuts.append(cut)
+        out = write_all(job, draft, profile, pdf=True)
+    return out, cuts
+
+
 def approve(did: int) -> dict:
     with db.session() as c:
         row = c.execute("SELECT * FROM drafts WHERE id=?", (did,)).fetchone()
@@ -171,16 +241,20 @@ def approve(did: int) -> dict:
     if left:
         raise ValueError(f"{len(left)} [NEEDS: …] placeholder(s) still in the text. Fill them in or delete them first.")
     profile = load_profile()
-    out = write_all(job, draft, profile, pdf=load_config().get("tailor", {}).get("export_pdf", True))
+    export_pdf = load_config().get("tailor", {}).get("export_pdf", True)
+    out = write_all(job, draft, profile, pdf=export_pdf)
+    out, cuts = _fit_to_one_page(job, draft, profile, out, export_pdf)
     from . import ats_check
     pdf = next((f for f in out["files"] if f.endswith("Resume.pdf")), None)
     try:
         ats = ats_check.check(pdf, profile.raw["contact"], draft.get("keywords", []))
     except Exception as e:
         ats = {"ok": False, "checks": [("ATS read-back", False, str(e)[:200])], "keyword_coverage": 0}
+    if cuts:   # passes, so it doesn't fail the read-back; it's there so you can see what was cut
+        ats["checks"].append(("Trimmed to fit one page", True, "; ".join(cuts)))
     with db.session() as c:
-        c.execute("UPDATE drafts SET status='approved', approved_at=?, out_dir=?, files=?, ats=? WHERE id=?",
-                  (_now(), out["dir"], json.dumps(out["files"]), json.dumps(ats), did))
+        c.execute("UPDATE drafts SET status='approved', approved_at=?, out_dir=?, files=?, ats=?, draft=? WHERE id=?",
+                  (_now(), out["dir"], json.dumps(out["files"]), json.dumps(ats), json.dumps(draft), did))
         c.execute("UPDATE jobs SET status='ready' WHERE id=? AND status IN ('new','saved')", (row["job_id"],))
         st = c.execute("SELECT status FROM jobs WHERE id=?", (row["job_id"],)).fetchone()[0]
         db.record_status(c, row["job_id"], st)

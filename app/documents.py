@@ -16,6 +16,8 @@ from .profile import Profile
 log = logging.getLogger(__name__)
 OUTPUT_DIR = ROOT / "output"
 FONT = "Times New Roman"
+# Words too common to tell two awards apart (used when hiding awards a project already shows).
+_GENERIC = {"sheridan", "college", "university", "winner", "student", "students"}
 
 
 def _safe(s: str, n: int = 40) -> str:
@@ -65,6 +67,13 @@ def _heading(doc, text):
     pPr.append(bdr)
 
 
+def _short_url(url: str) -> str:
+    """How a link reads on the page: no https://www., no trailing slash, no /tree/<branch> path
+    (the click still goes to the full URL)."""
+    s = re.sub(r"^https?://(www\.)?", "", url or "").rstrip("/")
+    return re.sub(r"/tree/.*$", "", s)
+
+
 def _link(p, url, text):
     """Clickable hyperlink run (also readable as plain text by ATS parsers)."""
     rid = p.part.relate_to(url, "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink",
@@ -88,7 +97,7 @@ def _entry_title(doc, left, right="", sub="", link=""):
         _run(p, sub, italic=True)
     if link:
         p.add_run("  |  " if sub else "\n")
-        _link(p, link, re.sub(r"^https?://(www\.)?", "", link))
+        _link(p, link, _short_url(link))
 
 
 def _bullet(doc, text):
@@ -116,7 +125,9 @@ def write_resume(draft: dict, profile: Profile, path: Path):
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _run(p, c.get("title", ""), bold=True)
-    contact = [c.get("location"), c.get("phone"), c.get("email"), c.get("linkedin"), c.get("github")]
+    if c.get("location"):        # location sits on the title line so the contact line fits on one line
+        _run(p, f" • {c['location']}")
+    contact = [c.get("phone"), c.get("email"), _short_url(c.get("linkedin")), _short_url(c.get("github"))]
     p = doc.add_paragraph()
     p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     _run(p, " • ".join(x for x in contact if x), size=10)
@@ -134,19 +145,27 @@ def write_resume(draft: dict, profile: Profile, path: Path):
     _heading(doc, "Education")
     for e in r.get("education", []):
         _entry_title(doc, f"{e['degree']}, {e['school']}", f"Expected {e['graduation']}")
-        if e.get("coursework"):
+        courses = draft.get("coursework") or e.get("coursework")   # the draft picks 3-4 for the posting
+        if courses:
             p = doc.add_paragraph()
             _run(p, "Relevant Coursework: ", bold=True)
-            _run(p, ", ".join(e["coursework"]))
+            _run(p, ", ".join(courses))
     headings = " ".join(profile.entries[s["entry_id"]].heading.lower() for s in draft.get("sections", []))
     for aw in r.get("awards", []):
         # Skip if a selected project already shows this award (e.g. "SpaceSense ... (Hackathon Winner)").
-        if any(len(w) > 6 and w in headings for w in re.findall(r"[a-z]+", aw["name"].lower())):
+        # Generic words like the school name don't count, or one award would hide another.
+        words = [w for w in re.findall(r"[a-z]+", aw["name"].lower()) if len(w) > 6 and w not in _GENERIC]
+        if any(w in headings for w in words):
             continue
         p = doc.add_paragraph()
         _run(p, aw["name"], bold=True)
         if aw.get("detail"):
             _run(p, f". {aw['detail']}")
+    for act in r.get("activities", []):
+        p = doc.add_paragraph()
+        _run(p, act["name"], bold=True)
+        if act.get("detail"):
+            _run(p, f": {act['detail']}")
 
     secs = {s["entry_id"]: s for s in draft.get("sections", [])}
     order = [s["entry_id"] for s in draft.get("sections", [])]
@@ -159,7 +178,7 @@ def write_resume(draft: dict, profile: Profile, path: Path):
             e = profile.entries[eid]
             if kind == "experience":
                 role, company = (e.heading.split(" | ", 1) + [""])[:2]
-                _entry_title(doc, f"{role} | {company}", _fmt_dates(e.dates))
+                _entry_title(doc, f"{role} | {company}", _fmt_dates(e.dates), e.subtitle)
             else:
                 _entry_title(doc, e.heading, _fmt_dates(e.dates), " • ".join(e.stack), e.link)
             for b in secs[eid]["bullets"]:
